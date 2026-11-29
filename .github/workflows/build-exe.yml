@@ -3,8 +3,7 @@ name: Windows exe をビルド
 on:
   workflow_dispatch:          # GitHub の Actions 画面から手動で実行
   push:
-    branches: [main]
-    tags: ["v*"]              # v0.2.0 などのタグを付けると Releases に zip を公開
+    branches: [main]          # main に上がるたびに作り直し、Releases に公開
 
 permissions:
   contents: write
@@ -97,9 +96,24 @@ jobs:
           path: HaishinAI-windows.zip
           retention-days: 30
 
-      - name: Releases に公開（タグを付けたときだけ）
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: バージョン番号を読む
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path haishin_ai/__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Releases に公開（v＋バージョン番号のタグで。同じ番号なら zip を差し替え）
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: 配信AI v${{ steps.ver.outputs.version }}（Windows 版）
+          target_commitish: ${{ github.sha }}
           files: HaishinAI-windows.zip
-          generate_release_notes: true
+          overwrite_files: true
+          body: |
+            ## ダウンロード
+            下の **HaishinAI-windows.zip** をダウンロードして展開し、中の **HaishinAI.exe** をダブルクリックしてください。
+            Python や ffmpeg のインストールは不要です。使い方はアプリ右上の「？」に書いてあります。
+
+            「PC が保護されました」と出たら「詳細情報」→「実行」を押してください（署名の無い個人アプリのため）。
