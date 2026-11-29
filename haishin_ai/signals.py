@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .utils import ToolError, fmt_time, read_json, require_binary, run, write_json
+from .utils import NO_WINDOW, ToolError, fmt_time, read_json, require_binary, run, write_json
 
 SAMPLE_RATE = 8000
 SILENCE_DB = -45.0
@@ -23,6 +23,7 @@ def audio_levels(video: Path, job: Path, *, log=print) -> list[float]:
         ["ffmpeg", "-v", "error", "-i", str(video), "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE),
          "-f", "s16le", "-"],
         stdout=subprocess.PIPE,
+        **NO_WINDOW,
     )
     levels: list[float] = []
     chunk = SAMPLE_RATE * 2  # 1秒分（16bit）

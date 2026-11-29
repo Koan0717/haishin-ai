@@ -5,8 +5,13 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
+
+
+# Windows で GUI から ffmpeg を呼ぶとき、黒いコンソール窓を出さない
+NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
 
 
 class ToolError(RuntimeError):
@@ -62,6 +67,7 @@ def run(cmd: list[str], *, capture: bool = True) -> subprocess.CompletedProcess:
         text=True,
         encoding="utf-8",
         errors="replace",
+        **NO_WINDOW,
     )
     if proc.returncode != 0:
         tail = (proc.stderr or "")[-2000:]

@@ -34,8 +34,9 @@ def transcribe(settings: Settings, video: Path, job: Path, *, log=print) -> list
                 text = seg.text.strip()
                 if text:
                     result.append({"start": round(seg.start, 2), "end": round(seg.end, 2), "text": text})
-                    if len(result) % 200 == 0:
-                        log(f"    ...{int(seg.end // 60)}分まで完了")
+                    if len(result) % 100 == 0:
+                        pct = seg.end / info.duration * 100 if info.duration else 0
+                        log(f"    文字起こし {pct:.0f}%（{int(seg.end // 60)}分まで）")
             write_json(out, result)
             write_srt(result, job / "transcript.srt")
             return result

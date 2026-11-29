@@ -5,11 +5,11 @@ import re
 import subprocess
 from pathlib import Path
 
-from .utils import ToolError, require_binary
+from .utils import NO_WINDOW, ToolError, require_binary
 
 
 def _ffmpeg_major() -> int:
-    out = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True).stdout
+    out = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, **NO_WINDOW).stdout
     m = re.search(r"ffmpeg version n?(\d+)", out)
     return int(m.group(1)) if m else 6
 
@@ -40,15 +40,31 @@ def render(video: Path, keep: list[tuple[float, float]], out: Path, *, fps: floa
 
     graph_opt = ["-/filter_complex", str(script)] if _ffmpeg_major() >= 7 else \
         ["-filter_complex_script", str(script)]
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-stats", "-y", "-i", str(video),
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y",
+           "-i", str(video),
            *graph_opt, "-map", "[v]"]
     if has_audio:
         cmd += ["-map", "[a]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
     cmd += [*_encoder_args(encoder), "-r", f"{fps:g}", "-pix_fmt", "yuv420p",
             "-movflags", "+faststart", str(out)]
     log(f"  動画を書き出し中（{len(keep)} 区間をつなぎます）...長い配信は時間がかかります")
-    proc = subprocess.run(cmd)
-    if proc.returncode != 0:
+    total = sum(b - a for a, b in keep)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            encoding="utf-8", errors="replace", **NO_WINDOW)
+    assert proc.stdout
+    shown = -1
+    for line in proc.stdout:  # -progress の出力から進み具合を読む
+        if line.startswith("out_time_us=") and total > 0:
+            try:
+                pct = int(int(line.split("=", 1)[1]) / 1e6 / total * 100)
+            except ValueError:
+                continue
+            if pct // 5 > shown:
+                shown = pct // 5
+                log(f"    書き出し {min(pct, 100)}%")
+    err = proc.stderr.read() if proc.stderr else ""
+    if proc.wait() != 0:
+        log(err[-1500:])
         hint = "" if encoder == "libx264" else "（.env の HAISHIN_VIDEO_ENCODER を libx264 に戻すと動くことがあります）"
         raise ToolError(f"ffmpeg での書き出しに失敗しました{hint}")
     script.unlink(missing_ok=True)

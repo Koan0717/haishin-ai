@@ -27,7 +27,7 @@ def log(msg: str) -> None:
     print(msg, flush=True)
 
 
-def step_analyze(settings, source: str, args) -> Path:
+def step_analyze(settings, source: str, args, log=log) -> Path:
     job = job_dir_for(settings, source)
     log(f"\n[1/5] 素材を取得  → {job}")
     meta = fetch(settings, source, job, log=log)
@@ -61,7 +61,7 @@ def step_analyze(settings, source: str, args) -> Path:
     return job
 
 
-def step_edit(settings, source: str, args) -> None:
+def step_edit(settings, source: str, args, log=log) -> list[str]:
     job = Path(source) if Path(source).is_dir() else job_dir_for(settings, source)
     if not (job / "plan.json").exists():
         raise ToolError("plan.json がありません。先に analyze を実行してください。")
@@ -107,6 +107,7 @@ def step_edit(settings, source: str, args) -> None:
         write_report(job / "report.html", meta, analyses, rows, "\n".join(done))
     log("\n完了しました:\n  " + "\n  ".join(done))
     log(f"  レポート: {(job / 'report.html').resolve()}")
+    return done
 
 
 def main(argv: list[str] | None = None) -> None:

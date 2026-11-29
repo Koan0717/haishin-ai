@@ -7,3 +7,4 @@ openai>=1.60.0
 google-genai>=1.30.0
 pycapcut==0.0.4
 python-dotenv>=1.0
+customtkinter>=5.2
