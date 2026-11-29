@@ -33,7 +33,22 @@ URL ─▶ ダウンロード ─▶ 文字起こし ─▶ 音量・無音・�
 
 AI は **Claude / OpenAI / Gemini** のどれでも使えます。`all` を選ぶと、キーが入っている AI 全部で分析し、レポートで見比べられます。
 
-## インストール（初回だけ）
+## いちばん簡単な始め方（exe 版・インストール不要）
+
+1. GitHub の [Releases](https://github.com/Koan0717/haishin-ai/releases) から **`HaishinAI-windows.zip`** をダウンロード
+   （Releases にまだ無いときは、[Actions](https://github.com/Koan0717/haishin-ai/actions) の最新の
+   「Windows exe をビルド」を開き、下の Artifacts からダウンロード。GitHub へのログインが必要です）
+2. zip を好きな場所に**展開**する（デスクトップやドキュメントなど。展開せずに中から直接開くと動きません）
+3. フォルダの中の **`HaishinAI.exe`** をダブルクリック
+4. 右上の **「？」** を押すと、最初にやることと使い方が出ます
+
+Python、ffmpeg などのインストールは不要です（すべて zip に入っています）。
+初回だけ、文字起こし用のデータ（約 1.5GB）を自動でダウンロードします。
+
+> Windows の「PC が保護されました」という青い画面が出たら、「詳細情報」→「実行」を押してください
+> （個人が作ったアプリには署名が無いために出る表示です）。
+
+## インストール（Python 版・開発者向け）
 
 1. **Python 3.11 か 3.12** を https://www.python.org/ から入れる（インストール画面で「Add python.exe to PATH」に必ずチェック）
 2. このフォルダの **`setup.bat` をダブルクリック**
@@ -48,7 +63,7 @@ AI は **Claude / OpenAI / Gemini** のどれでも使えます。`all` を選�
 ## 使い方
 
 ### GUI 版（おすすめ）
-**`gui.bat` をダブルクリック**するとウィンドウが開きます。
+**`HaishinAI.exe`（exe 版）か `gui.bat`（Python 版）をダブルクリック**するとウィンドウが開きます。
 
 1. **設定**タブで API キーを入れて「保存」（最初の1回だけ）
 2. **実行**タブで URL を貼る（または「ファイルを選ぶ」）→「開始」
@@ -58,9 +73,15 @@ AI は **Claude / OpenAI / Gemini** のどれでも使えます。`all` を選�
 
 「やること」を「全部おまかせ」にすると、確認なしで編集まで一気に進みます。
 
+右上の **「？」** を押すと、最初にやることと使い方、困ったときの対処が表示されます。
+
 | 実行 | カットの確認 | 設定 |
 |---|---|---|
 | ![実行タブ](docs/gui_run.png) | ![カットの確認タブ](docs/gui_cuts.png) | ![設定タブ](docs/gui_settings.png) |
+
+| 「？」の使い方 | 完了したとき |
+|---|---|
+| ![使い方](docs/gui_help.png) | ![完了](docs/gui_done.png) |
 
 ※ 画面写真の動画タイトルやカットの内容はサンプルです。
 
@@ -140,4 +161,7 @@ haishin_ai/
   report.py      HTML レポート
   cli.py         コマンドの入口
   gui.py         GUI 版
+app.py           exe 版の入口
+build_exe.py     exe を作るスクリプト（python build_exe.py）
+.github/workflows/build-exe.yml  GitHub 上で Windows 用 exe を自動で作る設定
 ```

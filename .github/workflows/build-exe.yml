@@ -1,0 +1,84 @@
+name: Windows exe をビルド
+
+on:
+  workflow_dispatch:          # GitHub の Actions 画面から手動で実行
+  push:
+    branches: [main]
+    tags: ["v*"]              # v0.2.0 などのタグを付けると Releases に zip を公開
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 依存ライブラリを入れる
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: exe を作る
+        run: python build_exe.py
+
+      - name: ffmpeg と Deno を同梱する
+        shell: pwsh
+        run: |
+          $tools = "dist/HaishinAI/tools"
+          New-Item -ItemType Directory -Force $tools | Out-Null
+          Invoke-WebRequest "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-gpl-7.1.zip" -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_tmp
+          Get-ChildItem ffmpeg_tmp -Recurse -Include ffmpeg.exe,ffprobe.exe,ffplay.exe | Copy-Item -Destination $tools
+          Get-ChildItem ffmpeg_tmp -Recurse -Filter LICENSE.txt | Select-Object -First 1 | Copy-Item -Destination "$tools/FFMPEG_LICENSE.txt"
+          Invoke-WebRequest "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip" -OutFile deno.zip
+          Expand-Archive deno.zip -DestinationPath $tools
+          @"
+          このフォルダのツールは、それぞれのライセンスで配布されています。
+          ffmpeg / ffprobe / ffplay : GPL v3（https://ffmpeg.org/ 、ビルド: https://github.com/BtbN/FFmpeg-Builds ）
+          deno                      : MIT（https://github.com/denoland/deno ）
+          "@ | Out-File -Encoding utf8 "$tools/LICENSES.txt"
+          Get-ChildItem $tools
+
+      - name: 動作確認（AI なし・短いテスト動画で全工程）
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD/dist/HaishinAI/tools;$env:PATH"
+          ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x360:rate=30:duration=60" -f lavfi -i "sine=frequency=440:duration=60" -filter_complex "[1:a]volume='if(between(t,20,45),0,1)':eval=frame[a]" -map 0:v -map "[a]" -c:v libx264 -c:a aac -shortest "$env:RUNNER_TEMP/sample.mp4"
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/capcut" | Out-Null
+          $env:WHISPER_MODEL = "tiny"
+          $env:WHISPER_DEVICE = "cpu"
+          $env:CAPCUT_DRAFTS_DIR = "$env:RUNNER_TEMP/capcut"
+          $p = Start-Process "dist/HaishinAI/HaishinAI.exe" -ArgumentList "--cli","run","$env:RUNNER_TEMP/sample.mp4","--ai","offline" -Wait -PassThru
+          $out = Get-ChildItem "dist/HaishinAI/work" -Recurse -Include edited.mp4,edited.srt,report.html,draft_content.json -ErrorAction SilentlyContinue
+          $drafts = Get-ChildItem "$env:RUNNER_TEMP/capcut" -Recurse -Filter draft_content.json
+          Write-Host "exit code: $($p.ExitCode)"; $out | ForEach-Object { Write-Host $_.FullName }; $drafts | ForEach-Object { Write-Host $_.FullName }
+          if ($p.ExitCode -ne 0 -or -not ($out | Where-Object Name -eq "edited.mp4") -or -not $drafts) { throw "動作確認に失敗しました" }
+          Remove-Item -Recurse -Force "dist/HaishinAI/work"
+
+      - name: zip にまとめる
+        shell: pwsh
+        run: |
+          Remove-Item -Force "dist/HaishinAI/gui.log" -ErrorAction SilentlyContinue
+          Rename-Item "dist/HaishinAI" "HaishinAI-windows"
+          7z a -tzip -mx=5 HaishinAI-windows.zip ./dist/HaishinAI-windows
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HaishinAI-windows
+          path: HaishinAI-windows.zip
+          retention-days: 30
+
+      - name: Releases に公開（タグを付けたときだけ）
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: HaishinAI-windows.zip
+          generate_release_notes: true

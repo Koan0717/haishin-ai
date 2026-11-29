@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .analyze import analyze, build_prompt
 from .capcut import build_capcut_draft
-from .config import load_settings
+from .config import load_settings, prepare_environment
 from .fetch import fetch, find_video, job_dir_for
 from .plan import TimeMap, keep_segments, make_plan, remap_chapters, remap_transcript
 from .render import render
@@ -113,6 +113,7 @@ def step_edit(settings, source: str, args, log=log) -> list[str]:
 def main(argv: list[str] | None = None) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    prepare_environment()
     settings = load_settings()
     p = argparse.ArgumentParser(prog="haishin_ai", description="配信アーカイブの自動分析＆編集")
     sub = p.add_subparsers(dest="cmd")

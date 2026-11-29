@@ -20,6 +20,18 @@ def available_providers() -> list[str]:
     return found
 
 
+def _friendly(name: str, key: str, e: Exception) -> str:
+    text = str(e)
+    low = text.lower()
+    if "api key not valid" in low or "invalid api key" in low or "incorrect api key" in low or " 401" in low:
+        return f"{name} の API キーが正しくありません（設定の {key} を確認）"
+    if "429" in low or "quota" in low or "rate limit" in low:
+        return f"{name} API の利用上限に達しました。少し待つか、料金プランを確認してください。"
+    if "connection" in low:
+        return f"{name} API に接続できませんでした（ネット接続を確認）"
+    return f"{name} API エラー: {text[:300]}"
+
+
 def _b64(path: str) -> str:
     return base64.standard_b64encode(Path(path).read_bytes()).decode("ascii")
 
@@ -97,7 +109,7 @@ def _openai(settings, system, prompt, schema, images):
                              "schema": schema, "strict": True}},
         )
     except Exception as e:
-        raise ToolError(f"OpenAI API エラー: {e}") from e
+        raise ToolError(_friendly("OpenAI", "OPENAI_API_KEY", e)) from e
     return json.loads(resp.output_text)
 
 
@@ -122,5 +134,5 @@ def _gemini(settings, system, prompt, schema, images):
             ),
         )
     except Exception as e:
-        raise ToolError(f"Gemini API エラー: {e}") from e
+        raise ToolError(_friendly("Gemini", "GEMINI_API_KEY", e)) from e
     return json.loads(resp.text)

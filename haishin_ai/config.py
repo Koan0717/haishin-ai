@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -10,6 +11,22 @@ try:
 except ImportError:  # python-dotenv が無くても動くように
     def load_dotenv(*_a, **_k):
         return False
+
+
+def app_dir() -> Path:
+    """exe 版なら exe のあるフォルダ、そうでなければ今いるフォルダ"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path.cwd()
+
+
+def prepare_environment() -> None:
+    """exe 版に同梱した ffmpeg / deno を使えるようにし、作業場所を exe の横にそろえる"""
+    base = app_dir()
+    os.chdir(base)
+    tools = base / "tools"
+    if tools.is_dir():
+        os.environ["PATH"] = str(tools) + os.pathsep + os.environ.get("PATH", "")
 
 
 def _default_capcut_dir() -> str:
@@ -36,7 +53,7 @@ class Settings:
 
 
 def load_settings() -> Settings:
-    load_dotenv()
+    load_dotenv(app_dir() / ".env")
     s = Settings()
     env = os.environ.get
     s.work_dir = Path(env("HAISHIN_WORK_DIR", str(s.work_dir)))

@@ -4,3 +4,6 @@ work/
 __pycache__/
 *.pyc
 gui.log
+build/
+dist/
+*.spec

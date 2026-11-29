@@ -1,12 +1,14 @@
-"""GUI 版（gui.bat から起動）
-  実行タブ      : URL を貼って開始。進み具合とログが見える
-  カットの確認  : AI のカット案を1つずつオン/オフしてから編集できる
-  設定タブ      : API キーやモデルを画面から保存（.env に書き込む）
+"""GUI 版（gui.bat / HaishinAI.exe から起動）
+  実行タブ      : ①動画を指定 → ②分析のしかた → ③開始 の順に進むだけ
+  カットの確認  : AI のカット案を1つずつ再生して確かめ、オン/オフしてから編集
+  設定タブ      : API キーなどを画面から保存（.env に書き込む）
+  右上の「？」  : 使い方と、最初に何をすればいいか
 """
 from __future__ import annotations
 
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -19,29 +21,84 @@ from types import SimpleNamespace
 
 import customtkinter as ctk
 
+from . import __author__, __url__, __version__
 from .cli import step_analyze, step_edit
-from .config import load_settings
+from .config import app_dir, load_settings, prepare_environment
 from .fetch import find_video
 from .plan import TimeMap, keep_segments
 from .utils import ToolError, fmt_time, parse_time, read_json, write_json
 
-ENV_PATH = Path.cwd() / ".env"
-AI_CHOICES = {"Claude": "claude", "OpenAI": "openai", "Gemini": "gemini",
-              "全部で比較": "all", "AIなし（無料の簡易分析）": "offline"}
+APP_NAME = "配信AI"
 FONT_FAMILY = "Yu Gothic UI" if sys.platform == "win32" else "Noto Sans CJK JP"
+ACCENT = ("#5b3fd9", "#8f7bff")
+OK = ("#1f9d6b", "#3fcf98")
+MUTED = ("gray40", "gray65")
+CARD = ("gray95", "gray17")
+WARN_BG = ("#fff3d6", "#3d3220")
+CONF_COLOR = {"高": ("#d64545", "#e36060"), "中": ("#d9822b", "#e0964a"), "低": ("#3b82c4", "#5a9be0")}
 
-ENV_FIELDS = [  # (キー, 表示名, 種類, 選択肢)
-    ("ANTHROPIC_API_KEY", "Claude の API キー", "secret", None),
-    ("OPENAI_API_KEY", "OpenAI の API キー", "secret", None),
-    ("GEMINI_API_KEY", "Gemini の API キー", "secret", None),
-    ("CLAUDE_MODEL", "Claude のモデル", "text", None),
-    ("OPENAI_MODEL", "OpenAI のモデル", "text", None),
-    ("GEMINI_MODEL", "Gemini のモデル", "text", None),
-    ("WHISPER_MODEL", "文字起こしの精度", "choice", ["large-v3-turbo", "medium", "small", "base"]),
-    ("WHISPER_DEVICE", "文字起こしに使う装置", "choice", ["auto", "cuda", "cpu"]),
-    ("HAISHIN_VIDEO_ENCODER", "書き出し方式", "choice", ["libx264", "h264_nvenc", "h264_qsv", "h264_amf"]),
-    ("HAISHIN_FRAMES", "AI に見せる画面の枚数", "text", None),
-    ("CAPCUT_DRAFTS_DIR", "CapCut の保存先（空なら自動）", "folder", None),
+AI_CHOICES = {"Claude": "claude", "OpenAI": "openai", "Gemini": "gemini", "全部で比較": "all", "AIなし": "offline"}
+AI_HELP = {
+    "Claude": "おすすめ。長い配信の文字起こしを丸ごと読んで、日本語で細かく分析します。",
+    "OpenAI": "ChatGPT の会社の AI で分析します。",
+    "Gemini": "Google の AI で分析します。",
+    "全部で比較": "API キーが入っている AI 全部で分析し、レポートで見比べます（料金はそれぞれにかかります）。",
+    "AIなし": "無料。AI を使わず、無音とコメント数だけで簡易的にカット案を作ります。お試し用。",
+}
+STAGES = ["取得", "文字起こし", "解析", "AI分析", "編集"]
+KEY_LINKS = {
+    "ANTHROPIC_API_KEY": "https://console.anthropic.com/settings/keys",
+    "OPENAI_API_KEY": "https://platform.openai.com/api-keys",
+    "GEMINI_API_KEY": "https://aistudio.google.com/apikey",
+}
+
+HELP_SECTIONS = [
+    ("このアプリでできること",
+     "配信アーカイブの URL を貼るだけで、AI が次のことをしてくれます。\n"
+     "・どこで盛り上がって、どこで見ている人が離れやすいかを分析\n"
+     "・伸びない理由と、時刻つきの具体的な改善点を提案\n"
+     "・待機画面、離席、長い無音などを自動でカット\n"
+     "・字幕、チャプター、概要欄の文章を作成\n"
+     "・CapCut のプロジェクトを自動で作成（開けばカット済みの状態から仕上げられます）"),
+    ("最初に何をすればいい？（1回だけ）",
+     "1. AI の API キーを手に入れる\n"
+     "   「設定」タブの「キーを取得」ボタンから、使いたい AI のサイトを開いてキーを作ります。\n"
+     "   迷ったら Claude だけで大丈夫です。キーが無くても「AIなし」でお試しはできます。\n"
+     "2. 「設定」タブにキーを貼って「保存」を押す\n"
+     "3. CapCut を使うなら、CapCut を一度起動してプロジェクトを1つ作っておく\n"
+     "   （CapCut の保存先フォルダができるので、このアプリが場所を見つけられるようになります）"),
+    ("使い方（毎回）",
+     "1. 「実行」タブの ① に、YouTube か Twitch のアーカイブの URL を貼る\n"
+     "   （手元の録画ファイルなら「ファイルを選ぶ」）\n"
+     "2. ② で使う AI を選ぶ\n"
+     "3. ③ の「開始」を押す → 終わるまで待つ（ウィンドウは閉じないでください）\n"
+     "4. 「カットの確認」タブに切り替わったら、カット案を確かめる\n"
+     "   ・「▶ 見る」で、消される部分をその場で再生できます\n"
+     "   ・残したい部分はチェックを外します\n"
+     "5. 「この内容で編集する」を押す\n"
+     "6. 終わったら「レポートを見る」「編集済み動画」「CapCut を開く」で結果を確認"),
+    ("できあがるもの",
+     "・レポート：総評と点数、改善点、離脱しやすい区間、タイトル案、サムネ案など（ブラウザで開きます）\n"
+     "・編集済み動画（edited.mp4）：カット済みで、音量も YouTube の基準にそろえた動画\n"
+     "・CapCut のプロジェクト：CapCut のホーム画面に「AI編集_タイトル」という名前で出ます\n"
+     "  ※ CapCut での最後の書き出し（エクスポート）だけは手で押してください\n"
+     "・字幕（edited.srt）：YouTube の字幕としてそのままアップロードできます\n"
+     "・概要欄（description.txt）：概要欄の文章と、編集後の時間に合わせたチャプター"),
+    ("時間と料金のめやす",
+     "・文字起こしはこのパソコンの中で行うので、料金はかかりません。\n"
+     "  NVIDIA のグラフィックボードがあると速く、無い場合は長い配信だと時間がかかります。\n"
+     "  遅いときは「設定」→「文字起こしの精度」を small にしてください。\n"
+     "・初回だけ、文字起こし用のデータ（約1.5GB）を自動でダウンロードします。\n"
+     "・AI の分析は、配信1本につき1回だけ API を使います。料金は配信の長さと AI によって変わるので、\n"
+     "  最初は短めのアーカイブで試してください。\n"
+     "・一度終わった作業（ダウンロード、文字起こし）は保存されるので、やり直しは速くなります。"),
+    ("困ったとき",
+     "・「API キーが正しくありません」→ 設定タブのキーを貼り直して保存してください。\n"
+     "・「まだ放送中です」→ 配信が終わってアーカイブになってから実行してください。\n"
+     "・CapCut に出てこない → CapCut を一度起動してプロジェクトを作ってから、もう一度編集してください。\n"
+     "・アプリが起動しない／途中で止まる → アプリと同じフォルダの gui.log に原因が書かれています。\n"
+     "・カットは AI の判断なので間違えることがあります。公開する前に必ず確認してください。\n"
+     "・分析・編集するのは自分の動画（または許可をもらった動画）にしてください。"),
 ]
 
 
@@ -55,6 +112,15 @@ def open_path(path: Path) -> None:
         webbrowser.open(path.resolve().as_uri())
     else:
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
+
+
+def capcut_exe() -> Path | None:
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        p = Path(local) / "CapCut" / "Apps" / "CapCut.exe"
+        if p.exists():
+            return p
+    return None
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -81,100 +147,268 @@ def write_env(path: Path, updates: dict[str, str]) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def asset(name: str) -> Path:
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    return base / "assets" / name
+
+
+def has_any_key() -> bool:
+    return any(os.environ.get(k) for k in KEY_LINKS) or bool(os.environ.get("GOOGLE_API_KEY"))
+
+
 class App(ctk.CTk):
     def __init__(self) -> None:
         super().__init__()
         ctk.set_appearance_mode("system")
-        self.title("配信AI - アーカイブ自動分析＆編集")
-        self.geometry("980x760")
-        self.minsize(820, 620)
-        self.font = ctk.CTkFont(family=FONT_FAMILY, size=14)
-        self.font_b = ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold")
-        self.font_h = ctk.CTkFont(family=FONT_FAMILY, size=20, weight="bold")
+        self.title(f"{APP_NAME} - 配信アーカイブ自動分析＆編集")
+        self.geometry("1020x820")
+        self.minsize(860, 640)
+        if sys.platform == "win32" and asset("icon.ico").exists():
+            self.iconbitmap(default=str(asset("icon.ico")))
+        self.env_path = app_dir() / ".env"
+        f = lambda size, bold=False: ctk.CTkFont(family=FONT_FAMILY, size=size, weight="bold" if bold else "normal")
+        self.font, self.font_s, self.font_b = f(14), f(12), f(14, True)
+        self.font_h, self.font_title, self.font_step = f(18, True), f(24, True), f(16, True)
         self.q: queue.Queue = queue.Queue()
         self.busy = False
+        self.stage = 0
         self.job: Path | None = None
         self.plan: dict | None = None
         self.cut_vars: list[ctk.BooleanVar] = []
+        self.help_win: ctk.CTkToplevel | None = None
+        load_settings()  # .env を環境変数に読み込む
 
-        self.tabs = ctk.CTkTabview(self)
-        self.tabs.pack(fill="both", expand=True, padx=12, pady=12)
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+        self._build_header()
+        self.tabs = ctk.CTkTabview(self, command=self._on_tab)
+        self.tabs.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 4))
         for name in ("実行", "カットの確認", "設定"):
             self.tabs.add(name)
-            self.tabs._segmented_button._buttons_dict[name].configure(font=self.font_b)
+        self.tabs._segmented_button.configure(font=self.font_b)
         self._build_run(self.tabs.tab("実行"))
         self._build_cuts(self.tabs.tab("カットの確認"))
         self._build_settings(self.tabs.tab("設定"))
+        self._build_footer()
+        self._refresh_key_banner()
         self.after(100, self._poll)
-        if not any(read_env(ENV_PATH).get(k) for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY")):
-            self._log("はじめに「設定」タブで、使う AI の API キーを入れて保存してください。\n"
-                      "（キーが無くても「AIなし（無料の簡易分析）」なら試せます）\n")
+
+    # ---------- 上と下の帯 ----------
+    def _build_header(self) -> None:
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.grid(row=0, column=0, sticky="ew", padx=18, pady=(12, 0))
+        bar.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(bar, text=APP_NAME, font=self.font_title, text_color=ACCENT).grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(bar, text="配信アーカイブを AI が分析して、カット編集まで自動で行います",
+                     font=self.font_s, text_color=MUTED).grid(row=1, column=0, sticky="w")
+        ctk.CTkButton(bar, text="？", width=42, height=42, corner_radius=21, font=self.font_h,
+                      command=self.open_help).grid(row=0, column=1, rowspan=2, sticky="e")
+
+    def _build_footer(self) -> None:
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 8))
+        ctk.CTkLabel(bar, text=f"作者: {__author__}　｜　バージョン {__version__}", font=self.font_s,
+                     text_color=MUTED).pack(side="left")
+        link = ctk.CTkLabel(bar, text="GitHub", font=self.font_s, text_color=ACCENT, cursor="hand2")
+        link.pack(side="left", padx=10)
+        link.bind("<Button-1>", lambda _e: webbrowser.open(__url__))
+        ctk.CTkLabel(bar, text="困ったら右上の「？」", font=self.font_s, text_color=MUTED).pack(side="right")
+
+    # ---------- 使い方ウィンドウ ----------
+    def open_help(self) -> None:
+        if self.help_win is not None and self.help_win.winfo_exists():
+            self.help_win.focus()
+            return
+        win = ctk.CTkToplevel(self)
+        self.help_win = win
+        win.title(f"{APP_NAME} の使い方")
+        win.geometry("760x700")
+        win.transient(self)
+        body = ctk.CTkScrollableFrame(win)
+        body.pack(fill="both", expand=True, padx=12, pady=12)
+        ctk.CTkLabel(body, text=f"{APP_NAME} の使い方", font=self.font_title, text_color=ACCENT,
+                     anchor="w").pack(fill="x", padx=8, pady=(4, 10))
+        for title, text in HELP_SECTIONS:
+            card = ctk.CTkFrame(body, fg_color=CARD, corner_radius=10)
+            card.pack(fill="x", padx=6, pady=6)
+            ctk.CTkLabel(card, text=title, font=self.font_step, anchor="w").pack(fill="x", padx=14, pady=(10, 2))
+            ctk.CTkLabel(card, text=text, font=self.font, anchor="w", justify="left",
+                         wraplength=650).pack(fill="x", padx=14, pady=(0, 12))
+        card = ctk.CTkFrame(body, fg_color=CARD, corner_radius=10)
+        card.pack(fill="x", padx=6, pady=6)
+        ctk.CTkLabel(card, text="作者", font=self.font_step, anchor="w").pack(fill="x", padx=14, pady=(10, 2))
+        ctk.CTkLabel(card, text=f"{__author__}　（バージョン {__version__}）", font=self.font,
+                     anchor="w").pack(fill="x", padx=14)
+        link = ctk.CTkLabel(card, text=__url__, font=self.font, text_color=ACCENT, cursor="hand2", anchor="w")
+        link.pack(fill="x", padx=14, pady=(0, 12))
+        link.bind("<Button-1>", lambda _e: webbrowser.open(__url__))
+        ctk.CTkButton(win, text="閉じる", font=self.font_b, width=120, command=win.destroy).pack(pady=(0, 12))
+        win.after(150, win.lift)
 
     # ---------- 実行タブ ----------
+    def _card(self, parent, step: str, title: str, hint: str = "") -> ctk.CTkFrame:
+        card = ctk.CTkFrame(parent, fg_color=CARD, corner_radius=12)
+        card.pack(fill="x", padx=4, pady=6)
+        head = ctk.CTkFrame(card, fg_color="transparent")
+        head.pack(fill="x", padx=14, pady=(10, 0))
+        if step:
+            ctk.CTkLabel(head, text=step, width=30, height=30, corner_radius=15, fg_color=ACCENT,
+                         text_color="white", font=self.font_b).pack(side="left", padx=(0, 8))
+        ctk.CTkLabel(head, text=title, font=self.font_step).pack(side="left")
+        if hint:
+            ctk.CTkLabel(card, text=hint, font=self.font_s, text_color=MUTED, anchor="w",
+                         justify="left").pack(fill="x", padx=14, pady=(2, 0))
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="x", padx=14, pady=(6, 12))
+        return inner
+
     def _build_run(self, tab) -> None:
-        tab.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(tab, text="動画の URL（YouTube / Twitch）またはファイル", font=self.font_b,
-                     anchor="w").grid(row=0, column=0, sticky="w", padx=8, pady=(8, 2))
-        row = ctk.CTkFrame(tab, fg_color="transparent")
-        row.grid(row=1, column=0, sticky="ew", padx=8)
-        row.grid_columnconfigure(0, weight=1)
-        self.src = ctk.CTkEntry(row, font=self.font, height=38,
-                                placeholder_text="https://www.youtube.com/watch?v=...")
+        page = ctk.CTkScrollableFrame(tab, fg_color="transparent")
+        page.pack(fill="both", expand=True)
+        self.run_page = page
+
+        self.key_banner = ctk.CTkFrame(page, fg_color=WARN_BG, corner_radius=10)
+        ctk.CTkLabel(self.key_banner, text="AI の API キーがまだ設定されていません。最初に「設定」タブでキーを入れてください。"
+                     "\n（キーが無くても、② で「AIなし」を選べば無料で試せます）",
+                     font=self.font, justify="left", anchor="w").pack(side="left", padx=14, pady=10)
+        ctk.CTkButton(self.key_banner, text="設定を開く", font=self.font_b, width=110,
+                      command=lambda: self.tabs.set("設定")).pack(side="right", padx=14)
+
+        c1 = self._card(page, "1", "動画を指定する", "YouTube・Twitch のアーカイブの URL を貼るか、手元の録画ファイルを選んでください。")
+        self.first_card = c1.master
+        c1.grid_columnconfigure(0, weight=1)
+        self.src = ctk.CTkEntry(c1, font=self.font, height=40,
+                                placeholder_text="例）https://www.youtube.com/watch?v=xxxxxxxxxxx")
         self.src.grid(row=0, column=0, sticky="ew")
-        ctk.CTkButton(row, text="ファイルを選ぶ", font=self.font, width=130, height=38,
+        ctk.CTkButton(c1, text="ファイルを選ぶ", font=self.font, width=130, height=40,
                       command=self._pick_file).grid(row=0, column=1, padx=(8, 0))
 
-        opt = ctk.CTkFrame(tab)
-        opt.grid(row=2, column=0, sticky="ew", padx=8, pady=10)
-        for c in range(4):
-            opt.grid_columnconfigure(c, weight=1)
+        c2 = self._card(page, "2", "分析のしかたを選ぶ")
+        ctk.CTkLabel(c2, text="使う AI", font=self.font_b, anchor="w").pack(fill="x")
         default_ai = next((k for k, v in AI_CHOICES.items() if v == load_settings().provider), "Claude")
         self.ai = ctk.StringVar(value=default_ai)
-        self._labeled(opt, 0, 0, "使う AI", ctk.CTkOptionMenu(
-            opt, values=list(AI_CHOICES), variable=self.ai, font=self.font, dropdown_font=self.font))
-        self.mode = ctk.StringVar(value="分析だけ（カットを確認してから編集）")
-        self._labeled(opt, 0, 1, "やること", ctk.CTkOptionMenu(
-            opt, values=["分析だけ（カットを確認してから編集）", "全部おまかせ（分析→編集）"],
-            variable=self.mode, font=self.font, dropdown_font=self.font))
+        ctk.CTkSegmentedButton(c2, values=list(AI_CHOICES), variable=self.ai, font=self.font,
+                               command=lambda _v: self._update_ai_help()).pack(anchor="w", pady=(4, 2))
+        self.ai_help = ctk.CTkLabel(c2, text="", font=self.font_s, text_color=MUTED, anchor="w", justify="left")
+        self.ai_help.pack(fill="x")
+        self._update_ai_help()
+
+        ctk.CTkLabel(c2, text="分析が終わったら", font=self.font_b, anchor="w").pack(fill="x", pady=(12, 2))
+        self.mode = ctk.StringVar(value="check")
+        ctk.CTkRadioButton(c2, text="カットを自分で確認してから編集する（おすすめ）", value="check",
+                           variable=self.mode, font=self.font).pack(anchor="w", pady=2)
+        ctk.CTkRadioButton(c2, text="確認せずに、編集まで全部おまかせ", value="full",
+                           variable=self.mode, font=self.font).pack(anchor="w", pady=2)
+
+        self.adv_btn = ctk.CTkButton(c2, text="▶ 詳しい設定（ふだんはそのままで OK）", font=self.font_s,
+                                     fg_color="transparent", text_color=ACCENT, hover=False, anchor="w",
+                                     command=self._toggle_adv)
+        self.adv_btn.pack(anchor="w", pady=(10, 0))
+        self.adv = ctk.CTkFrame(c2, fg_color="transparent")
+        self.adv.grid_columnconfigure(1, weight=1)
         self.conf = ctk.StringVar(value="中")
-        self._labeled(opt, 0, 2, "採用するカットの確信度", ctk.CTkSegmentedButton(
-            opt, values=["高", "中", "低"], variable=self.conf, font=self.font))
-        self.silence = ctk.CTkEntry(opt, font=self.font, width=80, placeholder_text="0")
-        self._labeled(opt, 0, 3, "無音を自動カット（秒・0で無効）", self.silence)
+        ctk.CTkLabel(self.adv, text="カットの厳しさ", font=self.font).grid(row=0, column=0, sticky="w", pady=4)
+        ctk.CTkSegmentedButton(self.adv, values=["高", "中", "低"], variable=self.conf, font=self.font).grid(
+            row=0, column=1, sticky="w", padx=10)
+        ctk.CTkLabel(self.adv, text="AI の自信が「高」のカットだけ使う／「中」以上を使う／「低」も全部使う",
+                     font=self.font_s, text_color=MUTED).grid(row=1, column=0, columnspan=2, sticky="w")
+        ctk.CTkLabel(self.adv, text="無音を自動でカット", font=self.font).grid(row=2, column=0, sticky="w", pady=(10, 4))
+        self.silence = ctk.CTkEntry(self.adv, font=self.font, width=80, placeholder_text="0")
+        self.silence.grid(row=2, column=1, sticky="w", padx=10, pady=(10, 4))
+        ctk.CTkLabel(self.adv, text="ここに入れた秒数以上、音がしない部分を消します（例: 8）。0 なら消しません",
+                     font=self.font_s, text_color=MUTED).grid(row=3, column=0, columnspan=2, sticky="w")
         self.do_render = ctk.BooleanVar(value=True)
         self.do_capcut = ctk.BooleanVar(value=True)
-        ctk.CTkCheckBox(opt, text="編集済み mp4 を書き出す", variable=self.do_render,
-                        font=self.font).grid(row=2, column=0, columnspan=2, sticky="w", padx=10, pady=(4, 10))
-        ctk.CTkCheckBox(opt, text="CapCut のプロジェクトを作る", variable=self.do_capcut,
-                        font=self.font).grid(row=2, column=2, columnspan=2, sticky="w", padx=10, pady=(4, 10))
+        ctk.CTkCheckBox(self.adv, text="編集済みの動画（mp4）を書き出す　※ CapCut で仕上げるだけなら外すと速い",
+                        variable=self.do_render, font=self.font).grid(row=4, column=0, columnspan=2, sticky="w", pady=(10, 4))
+        ctk.CTkCheckBox(self.adv, text="CapCut のプロジェクトを作る", variable=self.do_capcut,
+                        font=self.font).grid(row=5, column=0, columnspan=2, sticky="w", pady=4)
 
-        bar = ctk.CTkFrame(tab, fg_color="transparent")
-        bar.grid(row=3, column=0, sticky="ew", padx=8)
-        bar.grid_columnconfigure(1, weight=1)
-        self.start_btn = ctk.CTkButton(bar, text="開始", font=self.font_h, height=46, width=160,
+        c3 = self._card(page, "3", "開始する", "長い配信は時間がかかります。終わるまでウィンドウは閉じないでください。")
+        c3.grid_columnconfigure(1, weight=1)
+        self.start_btn = ctk.CTkButton(c3, text="開始", font=self.font_h, height=48, width=170,
                                        command=self._start)
-        self.start_btn.grid(row=0, column=0)
-        self.status = ctk.CTkLabel(bar, text="待機中", font=self.font, anchor="w")
-        self.status.grid(row=0, column=1, sticky="ew", padx=12)
-        self.report_btn = ctk.CTkButton(bar, text="レポートを開く", font=self.font, state="disabled",
-                                        command=lambda: self.job and open_path(self.job / "report.html"))
-        self.report_btn.grid(row=0, column=2, padx=4)
-        self.folder_btn = ctk.CTkButton(bar, text="結果フォルダ", font=self.font, state="disabled",
-                                        command=self._open_output)
-        self.folder_btn.grid(row=0, column=3, padx=4)
-        self.progress = ctk.CTkProgressBar(tab, mode="indeterminate")
-        self.progress.grid(row=4, column=0, sticky="ew", padx=8, pady=8)
+        self.start_btn.grid(row=0, column=0, rowspan=2, sticky="w")
+        self.status = ctk.CTkLabel(c3, text="URL を入れて「開始」を押してください", font=self.font_b, anchor="w")
+        self.status.grid(row=0, column=1, sticky="ew", padx=14)
+        pills = ctk.CTkFrame(c3, fg_color="transparent")
+        pills.grid(row=1, column=1, sticky="w", padx=14, pady=(4, 0))
+        self.stage_labels = []
+        for i, name in enumerate(STAGES):
+            if i:
+                ctk.CTkLabel(pills, text="→", font=self.font_s, text_color=MUTED).pack(side="left", padx=2)
+            lb = ctk.CTkLabel(pills, text=f" {name} ", font=self.font_s, corner_radius=8, height=26)
+            lb.pack(side="left")
+            self.stage_labels.append(lb)
+        self.progress = ctk.CTkProgressBar(c3, height=10)
+        self.progress.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(12, 0))
         self.progress.set(0)
+        self._set_stage(-1)
 
-        tab.grid_rowconfigure(5, weight=1)
-        self.logbox = ctk.CTkTextbox(tab, font=ctk.CTkFont(family=FONT_FAMILY, size=13), wrap="word")
-        self.logbox.grid(row=5, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        self.result = ctk.CTkFrame(page, fg_color=CARD, corner_radius=12, border_width=2, border_color=OK)
+        ctk.CTkLabel(self.result, text="✔ 完了しました", font=self.font_step, text_color=OK).pack(
+            anchor="w", padx=14, pady=(10, 4))
+        btns = ctk.CTkFrame(self.result, fg_color="transparent")
+        btns.pack(fill="x", padx=14, pady=(0, 12))
+        self.res_buttons = {
+            "report": ctk.CTkButton(btns, text="レポートを見る", font=self.font_b,
+                                    command=lambda: self.job and open_path(self.job / "report.html")),
+            "video": ctk.CTkButton(btns, text="編集済み動画", font=self.font_b,
+                                   command=lambda: self.job and open_path(self.job / "output" / "edited.mp4")),
+            "capcut": ctk.CTkButton(btns, text="CapCut を開く", font=self.font_b, command=self._open_capcut),
+            "folder": ctk.CTkButton(btns, text="結果フォルダ", font=self.font_b, fg_color="gray40",
+                                    command=self._open_output),
+        }
+        for b in self.res_buttons.values():
+            b.pack(side="left", padx=(0, 8))
+
+        log_card = ctk.CTkFrame(page, fg_color="transparent")
+        log_card.pack(fill="x", padx=4, pady=(6, 4))
+        ctk.CTkLabel(log_card, text="作業の記録（詳しいログ）", font=self.font_s, text_color=MUTED,
+                     anchor="w").pack(fill="x")
+        self.logbox = ctk.CTkTextbox(log_card, height=170, font=ctk.CTkFont(family=FONT_FAMILY, size=12), wrap="word")
+        self.logbox.pack(fill="x")
         self.logbox.configure(state="disabled")
+        self.result_anchor = log_card
 
-    def _labeled(self, parent, row, col, label, widget) -> None:
-        ctk.CTkLabel(parent, text=label, font=self.font, anchor="w").grid(
-            row=row, column=col, sticky="w", padx=10, pady=(10, 0))
-        widget.grid(row=row + 1, column=col, sticky="w", padx=10, pady=(2, 6))
+    def _update_ai_help(self) -> None:
+        self.ai_help.configure(text=AI_HELP.get(self.ai.get(), ""))
+
+    def _toggle_adv(self) -> None:
+        if self.adv.winfo_manager():
+            self.adv.pack_forget()
+            self.adv_btn.configure(text="▶ 詳しい設定（ふだんはそのままで OK）")
+        else:
+            self.adv.pack(fill="x", pady=(4, 0))
+            self.adv_btn.configure(text="▼ 詳しい設定を閉じる")
+
+    def _refresh_key_banner(self) -> None:
+        if has_any_key():
+            self.key_banner.pack_forget()
+        elif not self.key_banner.winfo_manager():
+            self.key_banner.pack(fill="x", padx=4, pady=(0, 6), before=self.first_card)
+
+    def _set_stage(self, idx: int, done_upto: int | None = None) -> None:
+        """idx = 今の工程（-1 で未開始）。done_upto までを完了扱いにする"""
+        done_upto = idx - 1 if done_upto is None else done_upto
+        for i, lb in enumerate(self.stage_labels):
+            if i <= done_upto:
+                lb.configure(fg_color=OK, text_color="white", text=f" ✔ {STAGES[i]} ")
+            elif i == idx:
+                lb.configure(fg_color=ACCENT, text_color="white", text=f" ● {STAGES[i]} ")
+            else:
+                lb.configure(fg_color=("gray85", "gray30"), text_color=MUTED, text=f" {STAGES[i]} ")
+
+    def _show_result(self, show: bool) -> None:
+        if not show:
+            self.result.pack_forget()
+            return
+        out = self.job / "output" if self.job else None
+        self.res_buttons["video"].configure(state="normal" if out and (out / "edited.mp4").exists() else "disabled")
+        self.res_buttons["capcut"].configure(state="normal" if capcut_exe() else "disabled")
+        self.res_buttons["report"].configure(
+            state="normal" if self.job and (self.job / "report.html").exists() else "disabled")
+        self.result.pack(fill="x", padx=4, pady=6, before=self.result_anchor)
 
     def _pick_file(self) -> None:
         path = filedialog.askopenfilename(filetypes=[("動画", "*.mp4 *.mkv *.mov *.flv *.webm"), ("すべて", "*.*")])
@@ -187,6 +421,11 @@ class App(ctk.CTk):
             out = self.job / "output"
             open_path(out if out.exists() else self.job)
 
+    def _open_capcut(self) -> None:
+        exe = capcut_exe()
+        if exe:
+            subprocess.Popen([str(exe)])
+
     def _args(self) -> SimpleNamespace:
         try:
             silence = float(self.silence.get() or 0)
@@ -198,9 +437,18 @@ class App(ctk.CTk):
     def _start(self) -> None:
         src = self.src.get().strip().strip('"')
         if not src:
-            messagebox.showinfo("URL がありません", "動画の URL を貼るか、ファイルを選んでください。")
+            messagebox.showinfo("動画が指定されていません",
+                                "① に動画の URL を貼るか、「ファイルを選ぶ」で録画ファイルを選んでください。")
             return
-        full = self.mode.get().startswith("全部")
+        if AI_CHOICES[self.ai.get()] != "offline" and not has_any_key():
+            if not messagebox.askyesno("API キーがありません",
+                                       "AI の API キーが設定されていません。\n「AIなし（無料の簡易分析）」で続けますか？\n\n"
+                                       "「いいえ」を押すと設定タブを開きます。"):
+                self.tabs.set("設定")
+                return
+            self.ai.set("AIなし")
+            self._update_ai_help()
+        full = self.mode.get() == "full"
         self._run_bg(lambda log: self._job_analyze(src, full, log))
 
     def _job_analyze(self, src: str, full: bool, log):
@@ -210,26 +458,25 @@ class App(ctk.CTk):
         self.q.put(("job", job))
         if full:
             step_edit(settings, str(job), args, log=log)
-            return "編集まで完了しました"
+            return "edit", "編集まで完了しました"
         self.q.put(("show_cuts", None))
-        return "分析が終わりました。「カットの確認」タブでカットを選んで編集してください"
+        return "analyze", "分析が終わりました。「カットの確認」タブで内容を確かめてください"
 
     # ---------- 共通：裏で動かす ----------
     def _run_bg(self, fn) -> None:
         if self.busy:
             return
         self.busy = True
-        self.start_btn.configure(state="disabled")
+        self.start_btn.configure(state="disabled", text="処理中…")
         self.edit_btn.configure(state="disabled")
-        self.progress.configure(mode="indeterminate")
-        self.progress.start()
-        self.status.configure(text="処理中…（長い配信は時間がかかります。ウィンドウは閉じないでください）")
+        self._show_result(False)
+        self.progress.set(0)
+        self.status.configure(text="準備中…")
         self.tabs.set("実行")
 
         def worker():
             try:
-                msg = fn(lambda m: self.q.put(("log", m)))
-                self.q.put(("done", msg))
+                self.q.put(("done", fn(lambda m: self.q.put(("log", m)))))
             except ToolError as e:
                 self.q.put(("error", str(e)))
             except Exception as e:  # 想定外のエラーも画面に出す
@@ -238,35 +485,50 @@ class App(ctk.CTk):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _handle_log(self, text: str) -> None:
+        self._log(text + "\n")
+        for line in text.splitlines():
+            m = re.match(r"\s*\[(\d)/5\]", line)
+            if m:
+                self.stage = int(m.group(1)) - 1
+                self._set_stage(self.stage)
+                self.status.configure(text=f"{STAGES[self.stage]}中…（{self.stage + 1}/5）")
+                self.progress.set(self.stage / 5)
+            p = re.search(r"(文字起こし|書き出し) (\d+)%", line)
+            if p:
+                self.progress.set((self.stage + int(p.group(2)) / 100) / 5)
+                self.status.configure(text=f"{STAGES[self.stage]}中… {p.group(2)}%")
+
     def _poll(self) -> None:
         try:
             while True:
                 kind, val = self.q.get_nowait()
                 if kind == "log":
-                    self._log(val + "\n")
-                    line = val.strip().splitlines()[0] if val.strip() else ""
-                    if line.startswith("["):
-                        self.status.configure(text=line)
+                    self._handle_log(val)
                 elif kind == "job":
                     self.job = val
-                    self.report_btn.configure(state="normal")
-                    self.folder_btn.configure(state="normal")
                 elif kind == "show_cuts":
                     self._load_plan()
-                    self.tabs.set("カットの確認")
                 elif kind in ("done", "error"):
                     self.busy = False
-                    self.progress.stop()
-                    self.progress.configure(mode="determinate")
-                    self.progress.set(1 if kind == "done" else 0)
-                    self.start_btn.configure(state="normal")
+                    self.start_btn.configure(state="normal", text="開始")
                     self.edit_btn.configure(state="normal" if self.plan else "disabled")
-                    self.status.configure(text=val if kind == "done" else "エラーで止まりました")
                     if kind == "error":
+                        self.status.configure(text="エラーで止まりました（下の記録と「？」→「困ったとき」を見てください）")
                         self._log(f"\nエラー: {val}\n")
                         messagebox.showerror("エラー", val)
-                    elif self.job and (self.job / "output").exists():
+                        continue
+                    what, msg = val
+                    self.status.configure(text=msg)
+                    if what == "edit":
+                        self._set_stage(-1, done_upto=4)
+                        self.progress.set(1)
                         self._load_plan()
+                        self._show_result(True)
+                    else:
+                        self._set_stage(4, done_upto=3)
+                        self.progress.set(0.8)
+                        self.tabs.set("カットの確認")
         except queue.Empty:
             pass
         self.after(100, self._poll)
@@ -277,40 +539,55 @@ class App(ctk.CTk):
         self.logbox.see("end")
         self.logbox.configure(state="disabled")
 
+    def _on_tab(self) -> None:
+        if self.tabs.get() == "実行":
+            self._refresh_key_banner()
+
     # ---------- カットの確認タブ ----------
     def _build_cuts(self, tab) -> None:
         tab.grid_columnconfigure(0, weight=1)
-        tab.grid_rowconfigure(2, weight=1)
-        self.cut_title = ctk.CTkLabel(tab, text="まだ分析していません。「実行」タブで分析してください。",
-                                      font=self.font_b, anchor="w")
-        self.cut_title.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 0))
-        self.cut_summary = ctk.CTkLabel(tab, text="", font=self.font, anchor="w")
-        self.cut_summary.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 6))
+        tab.grid_rowconfigure(1, weight=1)
+        top = ctk.CTkFrame(tab, fg_color=CARD, corner_radius=12)
+        top.grid(row=0, column=0, sticky="ew", padx=4, pady=(4, 6))
+        self.cut_title = ctk.CTkLabel(top, text="まだ分析していません", font=self.font_step, anchor="w")
+        self.cut_title.pack(fill="x", padx=14, pady=(10, 0))
+        ctk.CTkLabel(top, text="AI が「消したほうが見やすくなる」と判断した部分です。チェックが入っている部分が動画から消えます。\n"
+                     "「▶ 見る」で消される部分を再生して確かめ、残したい部分はチェックを外してください。",
+                     font=self.font_s, text_color=MUTED, anchor="w", justify="left").pack(fill="x", padx=14)
+        self.cut_summary = ctk.CTkLabel(top, text="", font=self.font_h, text_color=ACCENT, anchor="w")
+        self.cut_summary.pack(fill="x", padx=14, pady=(4, 10))
+
         self.cut_list = ctk.CTkScrollableFrame(tab)
-        self.cut_list.grid(row=2, column=0, sticky="nsew", padx=8)
+        self.cut_list.grid(row=1, column=0, sticky="nsew", padx=4)
         self.cut_list.grid_columnconfigure(3, weight=1)
+        self._cuts_empty()
+
         bar = ctk.CTkFrame(tab, fg_color="transparent")
-        bar.grid(row=3, column=0, sticky="ew", padx=8, pady=8)
+        bar.grid(row=2, column=0, sticky="ew", padx=4, pady=8)
         ctk.CTkButton(bar, text="全部オン", font=self.font, width=100,
                       command=lambda: self._set_all(True)).pack(side="left")
         ctk.CTkButton(bar, text="全部オフ", font=self.font, width=100,
                       command=lambda: self._set_all(False)).pack(side="left", padx=8)
-        ctk.CTkButton(bar, text="別の動画を開く", font=self.font, width=130, fg_color="gray40",
+        ctk.CTkButton(bar, text="前に分析した動画を開く", font=self.font, fg_color="gray40",
                       command=self._open_job).pack(side="left")
-        self.edit_btn = ctk.CTkButton(bar, text="この内容で編集する", font=self.font_h, height=44,
+        self.edit_btn = ctk.CTkButton(bar, text="この内容で編集する  →", font=self.font_h, height=46,
                                       state="disabled", command=self._edit)
         self.edit_btn.pack(side="right")
 
+    def _cuts_empty(self) -> None:
+        ctk.CTkLabel(self.cut_list, text="「実行」タブで分析すると、ここにカット案が並びます。",
+                     font=self.font, text_color=MUTED).grid(row=0, column=0, columnspan=6, padx=10, pady=20, sticky="w")
+        ctk.CTkButton(self.cut_list, text="実行タブへ", font=self.font, width=120,
+                      command=lambda: self.tabs.set("実行")).grid(row=1, column=0, columnspan=6, padx=10, sticky="w")
+
     def _open_job(self) -> None:
-        d = filedialog.askdirectory(title="work フォルダの中の動画フォルダを選んでください",
+        d = filedialog.askdirectory(title="work フォルダの中の、動画ごとのフォルダを選んでください",
                                     initialdir=str(load_settings().work_dir.resolve()))
         if d and (Path(d) / "plan.json").exists():
             self.job = Path(d)
-            self.report_btn.configure(state="normal")
-            self.folder_btn.configure(state="normal")
             self._load_plan()
         elif d:
-            messagebox.showwarning("plan.json がありません", "このフォルダはまだ分析されていません。")
+            messagebox.showwarning("分析結果がありません", "このフォルダはまだ分析されていません。")
 
     def _load_plan(self) -> None:
         if not self.job or not (self.job / "plan.json").exists():
@@ -321,9 +598,9 @@ class App(ctk.CTk):
         for w in self.cut_list.winfo_children():
             w.destroy()
         self.cut_vars = []
-        heads = ["使う", "区間", "長さ", "理由", "確信度", "確認"]
-        for c, h in enumerate(heads):
-            ctk.CTkLabel(self.cut_list, text=h, font=self.font_b).grid(row=0, column=c, sticky="w", padx=6)
+        for c, h in enumerate(["消す", "区間", "長さ", "理由", "AIの自信", "確認"]):
+            ctk.CTkLabel(self.cut_list, text=h, font=self.font_b, text_color=MUTED).grid(
+                row=0, column=c, sticky="w", padx=6, pady=(0, 4))
         for i, cut in enumerate(self.plan.get("cuts", []), 1):
             var = ctk.BooleanVar(value=cut.get("enabled", True))
             var.trace_add("write", lambda *_: self._update_summary())
@@ -332,18 +609,20 @@ class App(ctk.CTk):
                 length = fmt_time(parse_time(cut["end"]) - parse_time(cut["start"]))
             except ValueError:
                 length = "?"
-            ctk.CTkCheckBox(self.cut_list, text="", variable=var, width=24).grid(row=i, column=0, padx=6, pady=3)
+            conf = cut.get("confidence", "中")
+            ctk.CTkCheckBox(self.cut_list, text="", variable=var, width=24).grid(row=i, column=0, padx=6, pady=4)
             ctk.CTkLabel(self.cut_list, text=f"{cut['start']} 〜 {cut['end']}", font=self.font).grid(
                 row=i, column=1, sticky="w", padx=6)
             ctk.CTkLabel(self.cut_list, text=length, font=self.font).grid(row=i, column=2, sticky="w", padx=6)
             ctk.CTkLabel(self.cut_list, text=cut.get("reason", ""), font=self.font, anchor="w",
-                         justify="left", wraplength=480).grid(row=i, column=3, sticky="w", padx=6)
-            ctk.CTkLabel(self.cut_list, text=cut.get("confidence", ""), font=self.font).grid(
-                row=i, column=4, padx=6)
-            ctk.CTkButton(self.cut_list, text="▶ 見る", width=70, font=self.font,
+                         justify="left", wraplength=430).grid(row=i, column=3, sticky="w", padx=6)
+            ctk.CTkLabel(self.cut_list, text=f" {conf} ", font=self.font_s, corner_radius=8, text_color="white",
+                         fg_color=CONF_COLOR.get(conf, MUTED)).grid(row=i, column=4, padx=6)
+            ctk.CTkButton(self.cut_list, text="▶ 見る", width=72, font=self.font,
                           command=lambda c=cut: self._preview(c)).grid(row=i, column=5, padx=6)
         if not self.plan.get("cuts"):
-            ctk.CTkLabel(self.cut_list, text="カット案はありません（そのまま字幕・チャプターだけ作れます）",
+            ctk.CTkLabel(self.cut_list, text="消したほうがいい部分は見つかりませんでした。"
+                         "このまま編集すると、字幕・チャプターなどが作られます。",
                          font=self.font).grid(row=1, column=0, columnspan=6, sticky="w", padx=6, pady=8)
         self.edit_btn.configure(state="disabled" if self.busy else "normal")
         self._update_summary()
@@ -354,7 +633,7 @@ class App(ctk.CTk):
         if not video:
             return
         if not shutil.which("ffplay"):
-            messagebox.showinfo("再生できません", "ffplay が見つかりません。setup.bat で ffmpeg を入れ直してください。")
+            messagebox.showinfo("再生できません", "ffplay が見つかりません。ffmpeg を入れ直してください。")
             return
         try:
             start, end = parse_time(cut["start"]), parse_time(cut["end"])
@@ -378,8 +657,8 @@ class App(ctk.CTk):
         tm = TimeMap(keep_segments(self.plan))
         on = sum(1 for v in self.cut_vars if v.get())
         self.cut_summary.configure(
-            text=f"元の長さ {fmt_time(self.plan['duration'])} → 編集後 {fmt_time(tm.total)}"
-                 f"（カット {on} / {len(self.cut_vars)} か所を使用）")
+            text=f"{fmt_time(self.plan['duration'])}  →  {fmt_time(tm.total)}"
+                 f"（{fmt_time(self.plan['duration'] - tm.total)} 短くなります・{on} / {len(self.cut_vars)} か所を消す）")
 
     def _set_all(self, value: bool) -> None:
         for v in self.cut_vars:
@@ -395,48 +674,88 @@ class App(ctk.CTk):
 
         def run(log):
             step_edit(load_settings(), str(job), args, log=log)
-            return "編集が終わりました。「結果フォルダ」から確認できます"
+            return "edit", "編集が終わりました。下のボタンから結果を確認できます"
         self._run_bg(run)
 
     # ---------- 設定タブ ----------
     def _build_settings(self, tab) -> None:
-        frame = ctk.CTkScrollableFrame(tab)
-        frame.pack(fill="both", expand=True, padx=8, pady=8)
-        frame.grid_columnconfigure(1, weight=1)
-        current = read_env(ENV_PATH)
-        defaults = vars(load_settings())
-        default_map = {"CLAUDE_MODEL": "claude_model", "OPENAI_MODEL": "openai_model",
-                       "GEMINI_MODEL": "gemini_model", "WHISPER_MODEL": "whisper_model",
-                       "WHISPER_DEVICE": "whisper_device", "HAISHIN_VIDEO_ENCODER": "video_encoder",
-                       "HAISHIN_FRAMES": "frames"}
+        page = ctk.CTkScrollableFrame(tab, fg_color="transparent")
+        page.pack(fill="both", expand=True)
+        current = read_env(self.env_path)
+        s = vars(load_settings())
         self.env_widgets: dict[str, object] = {}
-        for r, (key, label, kind, choices) in enumerate(ENV_FIELDS):
-            ctk.CTkLabel(frame, text=label, font=self.font, anchor="w").grid(
-                row=r, column=0, sticky="w", padx=8, pady=6)
-            value = current.get(key) or str(defaults.get(default_map.get(key, ""), "") or "")
+
+        def section(title, hint):
+            card = ctk.CTkFrame(page, fg_color=CARD, corner_radius=12)
+            card.pack(fill="x", padx=4, pady=6)
+            ctk.CTkLabel(card, text=title, font=self.font_step, anchor="w").pack(fill="x", padx=14, pady=(10, 0))
+            ctk.CTkLabel(card, text=hint, font=self.font_s, text_color=MUTED, anchor="w",
+                         justify="left").pack(fill="x", padx=14)
+            inner = ctk.CTkFrame(card, fg_color="transparent")
+            inner.pack(fill="x", padx=14, pady=(6, 12))
+            inner.grid_columnconfigure(1, weight=1)
+            return inner
+
+        def row(parent, r, key, label, kind="text", choices=None, default="", note=""):
+            ctk.CTkLabel(parent, text=label, font=self.font, anchor="w", width=190).grid(
+                row=r, column=0, sticky="w", pady=5)
+            value = current.get(key) or str(default or "")
             if kind == "choice":
                 var = ctk.StringVar(value=value or choices[0])
-                w = ctk.CTkOptionMenu(frame, values=choices, variable=var, font=self.font, dropdown_font=self.font)
-                w.grid(row=r, column=1, sticky="w", padx=8)
+                ctk.CTkOptionMenu(parent, values=choices, variable=var, font=self.font,
+                                  dropdown_font=self.font).grid(row=r, column=1, sticky="w")
                 self.env_widgets[key] = var
-                continue
-            entry = ctk.CTkEntry(frame, font=self.font, show="•" if kind == "secret" else "")
-            entry.insert(0, value)
-            entry.grid(row=r, column=1, sticky="ew", padx=8)
-            self.env_widgets[key] = entry
-            if kind == "folder":
-                ctk.CTkButton(frame, text="選ぶ", width=60, font=self.font,
-                              command=lambda e=entry: self._pick_folder(e)).grid(row=r, column=2, padx=4)
-            elif kind == "secret":
-                ctk.CTkButton(frame, text="表示", width=60, font=self.font,
-                              command=lambda e=entry: e.configure(show="" if e.cget("show") else "•")
-                              ).grid(row=r, column=2, padx=4)
-        note = ("ヒント: NVIDIA の GPU がある PC は「書き出し方式」を h264_nvenc にすると速くなります。\n"
-                "GPU が無い PC で長い配信を処理するなら「文字起こしの精度」を small にすると速くなります。")
-        ctk.CTkLabel(frame, text=note, font=self.font, justify="left", anchor="w").grid(
-            row=len(ENV_FIELDS), column=0, columnspan=3, sticky="w", padx=8, pady=12)
-        ctk.CTkButton(tab, text="保存", font=self.font_h, height=44, width=160,
-                      command=self._save_settings).pack(side="right", padx=8, pady=(0, 8))
+            else:
+                e = ctk.CTkEntry(parent, font=self.font, show="•" if kind == "secret" else "",
+                                 placeholder_text="ここに貼り付け" if kind == "secret" else "")
+                if value:
+                    e.insert(0, value)
+                e.grid(row=r, column=1, sticky="ew")
+                self.env_widgets[key] = e
+                if kind == "secret":
+                    ctk.CTkButton(parent, text="表示", width=56, font=self.font_s, fg_color="gray40",
+                                  command=lambda w=e: w.configure(show="" if w.cget("show") else "•")
+                                  ).grid(row=r, column=2, padx=(6, 0))
+                    ctk.CTkButton(parent, text="キーを取得", width=90, font=self.font_s,
+                                  command=lambda u=KEY_LINKS[key]: webbrowser.open(u)).grid(row=r, column=3, padx=(6, 0))
+                elif kind == "folder":
+                    ctk.CTkButton(parent, text="選ぶ", width=56, font=self.font_s,
+                                  command=lambda w=e: self._pick_folder(w)).grid(row=r, column=2, padx=(6, 0))
+            if note:
+                ctk.CTkLabel(parent, text=note, font=self.font_s, text_color=MUTED, anchor="w").grid(
+                    row=r + 1, column=1, columnspan=3, sticky="w")
+
+        k = section("① AI の API キー", "使う AI のキーだけ入れれば OK です。「キーを取得」でそれぞれのサイトが開きます。\n"
+                    "キーはこのパソコンの .env ファイルに保存され、分析を頼む AI の会社以外には送られません。")
+        row(k, 0, "ANTHROPIC_API_KEY", "Claude（おすすめ）", "secret")
+        row(k, 1, "OPENAI_API_KEY", "OpenAI", "secret")
+        row(k, 2, "GEMINI_API_KEY", "Gemini", "secret")
+
+        p = section("② パソコンの性能に合わせる", "遅いと感じたら変えてください。")
+        row(p, 0, "WHISPER_MODEL", "文字起こしの精度", "choice", ["large-v3-turbo", "medium", "small", "base"],
+            s["whisper_model"], "large-v3-turbo＝高精度（GPU 推奨）／ small＝速い（GPU が無い PC 向け）")
+        row(p, 2, "WHISPER_DEVICE", "文字起こしに使う装置", "choice", ["auto", "cuda", "cpu"], s["whisper_device"],
+            "auto のままで OK（NVIDIA の GPU があれば自動で使います）")
+        row(p, 4, "HAISHIN_VIDEO_ENCODER", "動画の書き出し方式", "choice",
+            ["libx264", "h264_nvenc", "h264_qsv", "h264_amf"], s["video_encoder"],
+            "libx264＝どの PC でも可／h264_nvenc＝NVIDIA／h264_qsv＝Intel／h264_amf＝AMD（GPU を使うと速い）")
+
+        c = section("③ CapCut", "ふつうは空のままで OK（自動で見つけます）。見つからないときだけ保存先フォルダを選んでください。")
+        row(c, 0, "CAPCUT_DRAFTS_DIR", "CapCut の保存先", "folder")
+
+        a = section("④ 上級者向け", "新しい AI モデルが出たときに名前を書き換えます。わからなければそのままで OK です。")
+        row(a, 0, "CLAUDE_MODEL", "Claude のモデル", default=s["claude_model"])
+        row(a, 1, "OPENAI_MODEL", "OpenAI のモデル", default=s["openai_model"])
+        row(a, 2, "GEMINI_MODEL", "Gemini のモデル", default=s["gemini_model"])
+        row(a, 3, "HAISHIN_FRAMES", "AI に見せる画面の枚数", default=s["frames"],
+            note="0 にすると画面を送らないぶん料金が安くなります")
+
+        bar = ctk.CTkFrame(tab, fg_color="transparent")
+        bar.pack(fill="x", pady=(4, 6))
+        ctk.CTkButton(bar, text="保存", font=self.font_h, height=46, width=170,
+                      command=self._save_settings).pack(side="right", padx=6)
+        self.saved_label = ctk.CTkLabel(bar, text="", font=self.font, text_color=OK)
+        self.saved_label.pack(side="right", padx=10)
 
     def _pick_folder(self, entry) -> None:
         d = filedialog.askdirectory()
@@ -445,20 +764,23 @@ class App(ctk.CTk):
             entry.insert(0, d)
 
     def _save_settings(self) -> None:
-        updates = {k: (w.get() if hasattr(w, "get") else "").strip() for k, w in self.env_widgets.items()}
-        write_env(ENV_PATH, updates)
+        updates = {k: str(w.get()).strip() for k, w in self.env_widgets.items()}
+        write_env(self.env_path, updates)
         for k, v in updates.items():  # 今動いているアプリにもすぐ反映
             if v:
                 os.environ[k] = v
             else:
                 os.environ.pop(k, None)
-        messagebox.showinfo("保存しました", f"設定を保存しました\n{ENV_PATH}")
+        self._refresh_key_banner()
+        self.saved_label.configure(text="✔ 保存しました")
+        self.after(3000, lambda: self.saved_label.configure(text=""))
 
 
 def main() -> None:
-    # pythonw で起動すると標準出力が無いので、ログファイルに向ける（トラブル時の調査用）
+    prepare_environment()
+    # exe / pythonw で起動すると標準出力が無いので、ログファイルに向ける（トラブル時の調査用）
     if sys.stdout is None or sys.stderr is None:
-        log = open(Path.cwd() / "gui.log", "w", encoding="utf-8", buffering=1)
+        log = open(app_dir() / "gui.log", "w", encoding="utf-8", buffering=1)
         sys.stdout = sys.stdout or log
         sys.stderr = sys.stderr or log
     try:
