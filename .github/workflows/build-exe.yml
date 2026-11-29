@@ -77,15 +77,19 @@ jobs:
           Write-Host "----- cli.log -----"; Get-Content "dist/HaishinAI/cli.log" -Encoding utf8 -ErrorAction SilentlyContinue; Write-Host "-------------------"
           $out | ForEach-Object { Write-Host $_.FullName }; $drafts | ForEach-Object { Write-Host $_.FullName }
           if ($p.ExitCode -ne 0 -or -not ($out | Where-Object Name -eq "edited.mp4") -or -not $drafts) { throw "動作確認に失敗しました" }
-          Remove-Item -Recurse -Force "dist/HaishinAI/work"
+          Remove-Item -Recurse -Force "dist/HaishinAI/work" -ErrorAction SilentlyContinue
           Remove-Item -Force "dist/HaishinAI/cli.log" -ErrorAction SilentlyContinue
 
       - name: zip にまとめる
         shell: pwsh
         run: |
           Remove-Item -Force "dist/HaishinAI/gui.log" -ErrorAction SilentlyContinue
-          Rename-Item "dist/HaishinAI" "HaishinAI-windows"
-          7z a -tzip -mx=5 HaishinAI-windows.zip ./dist/HaishinAI-windows
+          # 動作確認で使ったファイルがまだ開いていることがあるので、名前変更ではなくコピーしてから zip にする
+          New-Item -ItemType Directory -Force stage | Out-Null
+          Copy-Item -Recurse "dist/HaishinAI" "stage/HaishinAI-windows"
+          Remove-Item -Recurse -Force "stage/HaishinAI-windows/work","stage/HaishinAI-windows/cli.log" -ErrorAction SilentlyContinue
+          7z a -tzip -mx=5 HaishinAI-windows.zip ./stage/HaishinAI-windows
+          Get-Item HaishinAI-windows.zip | Select-Object Name, Length
 
       - uses: actions/upload-artifact@v4
         with:
