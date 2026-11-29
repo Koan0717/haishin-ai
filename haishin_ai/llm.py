@@ -37,14 +37,14 @@ def _b64(path: str) -> str:
 
 
 def generate_json(settings: Settings, provider: str, system: str, prompt: str,
-                  schema: dict, images: list[dict]) -> dict:
+                  schema: dict, images: list[dict], log=print) -> dict:
     """images: [{"label": "0:12:00", "path": "...jpg"}]"""
     if provider == "claude":
         return _claude(settings, system, prompt, schema, images)
     if provider == "openai":
         return _openai(settings, system, prompt, schema, images)
     if provider == "gemini":
-        return _gemini(settings, system, prompt, schema, images)
+        return _gemini(settings, system, prompt, schema, images, log=log)
     raise ToolError(f"不明な AI: {provider}（claude / openai / gemini / all から選んでください）")
 
 
@@ -113,26 +113,56 @@ def _openai(settings, system, prompt, schema, images):
     return json.loads(resp.output_text)
 
 
-def _gemini(settings, system, prompt, schema, images):
+def _gemini_candidates(client, wanted: str) -> list[str]:
+    """このキーで実際に使える Gemini のモデル名を、指定に近い順に並べる"""
+    names = []
+    try:
+        for m in client.models.list():
+            actions = getattr(m, "supported_actions", None) or []
+            name = (m.name or "").removeprefix("models/")
+            if name.startswith("gemini") and (not actions or "generateContent" in actions):
+                names.append(name)
+    except Exception:
+        return []
+    want_pro = "pro" in wanted
+    def score(n: str):
+        return ("pro" in n) == want_pro, "preview" not in n and "exp" not in n, n
+    return sorted(set(names), key=score, reverse=True)
+
+
+def _gemini(settings, system, prompt, schema, images, log=print):
     from google import genai
-    from google.genai import types
+    from google.genai import errors, types
 
     parts: list = []
     for img in images:
         parts.append(f"画面 {img['label']} 時点:")
         parts.append(types.Part.from_bytes(data=Path(img["path"]).read_bytes(), mime_type="image/jpeg"))
     parts.append(prompt)
-    client = genai.Client()  # 変数に持っておかないと途中で接続が閉じられる
+    # preview 版のモデルは v1beta でしか使えないので、v1beta を指定する
+    client = genai.Client(http_options=types.HttpOptions(api_version="v1beta"))  # 変数に持たないと接続が閉じられる
+    config = types.GenerateContentConfig(
+        system_instruction=system, response_mime_type="application/json", response_json_schema=schema,
+    )
+    model = settings.gemini_model.removeprefix("models/").strip()
     try:
-        resp = client.models.generate_content(
-            model=settings.gemini_model,
-            contents=parts,
-            config=types.GenerateContentConfig(
-                system_instruction=system,
-                response_mime_type="application/json",
-                response_json_schema=schema,
-            ),
-        )
+        try:
+            resp = client.models.generate_content(model=model, contents=parts, config=config)
+        except errors.ClientError as e:
+            if getattr(e, "code", None) != 404:
+                raise
+            # 指定したモデル名が無い → 実際に使えるモデルから選び直して1回だけやり直す
+            cands = [c for c in _gemini_candidates(client, model) if c != model]
+            if not cands:
+                raise ToolError(f"Gemini のモデル「{model}」が見つかりません。"
+                                "「設定」→「Gemini のモデル」を確認してください。") from e
+            log(f"  Gemini のモデル「{model}」が見つからないので、「{cands[0]}」を使います"
+                "（「設定」→「Gemini のモデル」で変えられます）")
+            resp = client.models.generate_content(model=cands[0], contents=parts, config=config)
+    except ToolError:
+        raise
     except Exception as e:
         raise ToolError(_friendly("Gemini", "GEMINI_API_KEY", e)) from e
+    if not resp.text:
+        raise ToolError("Gemini から結果が返ってきませんでした（内容が長すぎるか、安全判定で止められた可能性があります）。")
     return json.loads(resp.text)

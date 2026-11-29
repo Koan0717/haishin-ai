@@ -139,7 +139,7 @@ def analyze(settings: Settings, provider: str, meta: dict, prompt: str, frames: 
     for p in targets:
         log(f"  {p} で分析中...（数分かかることがあります）")
         try:
-            res = generate_json(settings, p, SYSTEM, prompt, SCHEMA, frames)
+            res = generate_json(settings, p, SYSTEM, prompt, SCHEMA, frames, log=log)
         except ToolError as e:
             if provider != "all":
                 raise
