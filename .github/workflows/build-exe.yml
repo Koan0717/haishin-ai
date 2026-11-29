@@ -73,9 +73,12 @@ jobs:
           $p = Start-Process "dist/HaishinAI/HaishinAI.exe" -ArgumentList "--cli","run","$env:RUNNER_TEMP/sample.mp4","--ai","offline" -Wait -PassThru
           $out = Get-ChildItem "dist/HaishinAI/work" -Recurse -Include edited.mp4,edited.srt,report.html,draft_content.json -ErrorAction SilentlyContinue
           $drafts = Get-ChildItem "$env:RUNNER_TEMP/capcut" -Recurse -Filter draft_content.json
-          Write-Host "exit code: $($p.ExitCode)"; $out | ForEach-Object { Write-Host $_.FullName }; $drafts | ForEach-Object { Write-Host $_.FullName }
+          Write-Host "exit code: $($p.ExitCode)"
+          Write-Host "----- cli.log -----"; Get-Content "dist/HaishinAI/cli.log" -Encoding utf8 -ErrorAction SilentlyContinue; Write-Host "-------------------"
+          $out | ForEach-Object { Write-Host $_.FullName }; $drafts | ForEach-Object { Write-Host $_.FullName }
           if ($p.ExitCode -ne 0 -or -not ($out | Where-Object Name -eq "edited.mp4") -or -not $drafts) { throw "動作確認に失敗しました" }
           Remove-Item -Recurse -Force "dist/HaishinAI/work"
+          Remove-Item -Force "dist/HaishinAI/cli.log" -ErrorAction SilentlyContinue
 
       - name: zip にまとめる
         shell: pwsh
