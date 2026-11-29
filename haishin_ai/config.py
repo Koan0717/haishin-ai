@@ -27,6 +27,8 @@ def prepare_environment() -> None:
     tools = base / "tools"
     if tools.is_dir():
         os.environ["PATH"] = str(tools) + os.pathsep + os.environ.get("PATH", "")
+    from .gpu import enable_cuda_dlls  # GPU 用の部品を追加済みなら読み込めるようにする
+    enable_cuda_dlls()
 
 
 def _default_capcut_dir() -> str:

@@ -25,6 +25,7 @@ from . import __author__, __url__, __version__
 from .cli import step_analyze, step_edit
 from .config import app_dir, load_settings, prepare_environment
 from .fetch import find_video
+from .gpu import cuda_installed, gpu_name, has_nvidia_gpu, install_cuda
 from .plan import TimeMap, keep_segments
 from .utils import ToolError, fmt_time, parse_time, read_json, write_json
 
@@ -93,6 +94,8 @@ HELP_SECTIONS = [
      "  最初は短めのアーカイブで試してください。\n"
      "・一度終わった作業（ダウンロード、文字起こし）は保存されるので、やり直しは速くなります。"),
     ("困ったとき",
+     "・「GPU で動かせなかった」「CPU で文字起こしします」→ エラーではありません。CPU で続きます。\n"
+     "  NVIDIA のグラフィックボードがある PC は、「設定」→「GPU を使えるようにする」で速くなります。\n"
      "・「API キーが正しくありません」→ 設定タブのキーを貼り直して保存してください。\n"
      "・「まだ放送中です」→ 配信が終わってアーカイブになってから実行してください。\n"
      "・CapCut に出てこない → CapCut を一度起動してプロジェクトを作ってから、もう一度編集してください。\n"
@@ -525,10 +528,13 @@ class App(ctk.CTk):
                         self.progress.set(1)
                         self._load_plan()
                         self._show_result(True)
-                    else:
+                    elif what == "analyze":
                         self._set_stage(4, done_upto=3)
                         self.progress.set(0.8)
                         self.tabs.set("カットの確認")
+                    else:
+                        self.progress.set(1)
+                        self._refresh_gpu()
         except queue.Empty:
             pass
         self.after(100, self._poll)
@@ -740,6 +746,14 @@ class App(ctk.CTk):
             ["libx264", "h264_nvenc", "h264_qsv", "h264_amf"], s["video_encoder"],
             "libx264＝どの PC でも可／h264_nvenc＝NVIDIA／h264_qsv＝Intel／h264_amf＝AMD（GPU を使うと速い）")
 
+        g = ctk.CTkFrame(p, fg_color="transparent")
+        g.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+        self.gpu_label = ctk.CTkLabel(g, text="GPU を確認中…", font=self.font, anchor="w", justify="left")
+        self.gpu_label.pack(side="left")
+        self.gpu_btn = ctk.CTkButton(g, text="GPU を使えるようにする（約1.3GB）", font=self.font_s,
+                                     command=self._install_gpu)
+        self.after(300, self._refresh_gpu)
+
         c = section("③ CapCut", "ふつうは空のままで OK（自動で見つけます）。見つからないときだけ保存先フォルダを選んでください。")
         row(c, 0, "CAPCUT_DRAFTS_DIR", "CapCut の保存先", "folder")
 
@@ -756,6 +770,30 @@ class App(ctk.CTk):
                       command=self._save_settings).pack(side="right", padx=6)
         self.saved_label = ctk.CTkLabel(bar, text="", font=self.font, text_color=OK)
         self.saved_label.pack(side="right", padx=10)
+
+    def _refresh_gpu(self) -> None:
+        self.gpu_btn.pack_forget()
+        if not has_nvidia_gpu():
+            self.gpu_label.configure(text="GPU: NVIDIA のグラフィックボードは見つかりませんでした。\n"
+                                          "文字起こしは CPU で行います（正常です。遅いときは精度を small に）。")
+        elif cuda_installed():
+            self.gpu_label.configure(text=f"GPU: {gpu_name() or 'NVIDIA'} を使って文字起こしします ✔")
+        else:
+            self.gpu_label.configure(text=f"GPU: {gpu_name() or 'NVIDIA の GPU'} が見つかりました。\n"
+                                          "GPU 用の部品を入れると、文字起こしが数倍速くなります。")
+            self.gpu_btn.pack(side="left", padx=12)
+
+    def _install_gpu(self) -> None:
+        if not messagebox.askyesno("GPU を使えるようにする",
+                                   "NVIDIA 公式の GPU 用部品（約1.3GB）をダウンロードします。\n"
+                                   "回線によっては数分〜数十分かかります。続けますか？"):
+            return
+
+        def run(log):
+            log("\n[GPU] GPU 用の部品をダウンロードします")
+            install_cuda(log=log)
+            return "info", "GPU 用の部品を入れました。次の文字起こしから GPU を使います"
+        self._run_bg(run)
 
     def _pick_folder(self, entry) -> None:
         d = filedialog.askdirectory()

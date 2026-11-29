@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from .config import Settings
+from .gpu import cuda_installed, has_nvidia_gpu
 from .utils import NO_WINDOW, ToolError, fmt_srt_time, probe, read_json, require_binary, write_json
 
 SR = 16000
@@ -39,8 +40,16 @@ def transcribe(settings: Settings, video: Path, job: Path, *, log=print) -> list
 
     total = probe(video)["duration"]
     device = settings.whisper_device
-    attempts = [("cuda", "float16"), ("cpu", "int8")] if device == "auto" else \
-        [(device, "float16" if device == "cuda" else "int8")]
+    if device == "auto":
+        if has_nvidia_gpu():
+            attempts = [("cuda", "float16"), ("cpu", "int8")]
+        else:
+            attempts = [("cpu", "int8")]
+            log("  NVIDIA の GPU が無いので、CPU で文字起こしします（正常です）。")
+            if settings.whisper_model.startswith("large"):
+                log("  ※ 時間がかかりすぎる場合は「設定」→「文字起こしの精度」を small にすると速くなります。")
+    else:
+        attempts = [(device, "float16" if device == "cuda" else "int8")]
     last_err: Exception | None = None
     for dev, ctype in attempts:
         try:
@@ -72,7 +81,12 @@ def transcribe(settings: Settings, video: Path, job: Path, *, log=print) -> list
         except Exception as e:  # GPU のライブラリが無い場合などは CPU でやり直す
             last_err = e
             if dev == "cuda" and len(attempts) > 1:
-                log(f"  GPU で動かせなかったので CPU に切り替えます（{type(e).__name__}）")
+                if not cuda_installed():
+                    log("  NVIDIA の GPU はありますが、GPU 用の部品がまだ入っていないので CPU で続けます。\n"
+                        "  ※「設定」タブの「GPU を使えるようにする」を押すと、次から速くなります。")
+                else:
+                    log("  GPU で動かせなかったので CPU で続けます。グラフィックボードのドライバを最新にすると直ることがあります。")
+                log(f"    （詳細: {type(e).__name__}: {str(e)[:200]}）")
                 continue
             break
     raise ToolError(f"文字起こしに失敗しました: {last_err}")
