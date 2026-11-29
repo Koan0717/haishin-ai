@@ -17,6 +17,8 @@ COPY_METADATA = ["anthropic", "openai", "google-genai", "yt-dlp", "faster-whispe
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):  # Windows の英語環境でも日本語を表示できるように
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed",
             "--name", "HaishinAI", "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build")]
     icon = ROOT / "assets" / "icon.ico"
