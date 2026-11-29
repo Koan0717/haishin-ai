@@ -35,10 +35,20 @@ jobs:
 
       - name: ffmpeg と Deno を同梱する
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $tools = "dist/HaishinAI/tools"
           New-Item -ItemType Directory -Force $tools | Out-Null
-          Invoke-WebRequest "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-gpl-7.1.zip" -OutFile ffmpeg.zip
+          # ファイル名はバージョンで変わるので、最新リリースの中から Windows 64bit・GPL・静的版を探す
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $rel = Invoke-RestMethod "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest" -Headers $headers
+          $names = $rel.assets.name | Where-Object { $_ -match '^ffmpeg-n[\d.]+-latest-win64-gpl-[\d.]+\.zip$' } | Sort-Object -Descending
+          if (-not $names) { $names = $rel.assets.name | Where-Object { $_ -eq 'ffmpeg-master-latest-win64-gpl.zip' } }
+          $name = @($names)[0]
+          if (-not $name) { $rel.assets.name | Write-Host; throw "ffmpeg のファイルが見つかりません" }
+          Write-Host "ffmpeg: $name"
+          Invoke-WebRequest ($rel.assets | Where-Object name -eq $name).browser_download_url -OutFile ffmpeg.zip
           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_tmp
           Get-ChildItem ffmpeg_tmp -Recurse -Include ffmpeg.exe,ffprobe.exe,ffplay.exe | Copy-Item -Destination $tools
           Get-ChildItem ffmpeg_tmp -Recurse -Filter LICENSE.txt | Select-Object -First 1 | Copy-Item -Destination "$tools/FFMPEG_LICENSE.txt"
