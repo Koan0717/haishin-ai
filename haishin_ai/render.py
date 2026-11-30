@@ -24,16 +24,30 @@ def _encoder_args(encoder: str) -> list[str]:
     return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
 
 
+def _time_exprs(keep: list[tuple[float, float]]) -> tuple[str, str]:
+    """select 用の「残す区間」の式と、setpts 用の「新しい時刻」の式。
+    元の各コマの時刻をそのまま使って詰めるので、コマ抜けのある配信録画でも映像と音声がずれない。
+    （ffmpeg は読み込み時に開始時刻を 0 にそろえるので、ここでは 0 秒始まりとして扱う）"""
+    sel = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in keep)
+    shift, cum = [], 0.0
+    for a, b in keep:
+        shift.append(f"between(T,{a:.3f},{b:.3f})*{a - cum:.6f}")
+        cum += b - a
+    pts = f"(T-({'+'.join(shift)}))/TB"
+    return sel, pts
+
+
 def render(video: Path, keep: list[tuple[float, float]], out: Path, *, fps: float,
            has_audio: bool = True, loudnorm: bool = True, encoder: str = "libx264",
            log=print) -> Path:
     require_binary("ffmpeg")
     if not keep:
         raise ToolError("残る区間がありません（カットが多すぎます）。plan.json を確認してください。")
-    expr = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in keep)
-    graph = f"[0:v]select='{expr}',setpts=N/FRAME_RATE/TB[v]"
+    sel, pts = _time_exprs(keep)
+    graph = f"[0:v]select='{sel}',setpts='{pts}'[v]"
     if has_audio:
-        graph += f";[0:a]aselect='{expr}',asetpts=N/SR/TB"
+        # 区間のつなぎ目の小さな隙間は aresample で埋める（プツッという音や音ズレを防ぐ）
+        graph += f";[0:a]aselect='{sel}',asetpts='{pts}',aresample=async=1:first_pts=0"
         graph += ",loudnorm=I=-14:TP=-1.5:LRA=11[a]" if loudnorm else "[a]"
     script = out.with_suffix(".filter.txt")
     script.write_text(graph, encoding="utf-8")
@@ -45,7 +59,9 @@ def render(video: Path, keep: list[tuple[float, float]], out: Path, *, fps: floa
            *graph_opt, "-map", "[v]"]
     if has_audio:
         cmd += ["-map", "[a]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
-    cmd += [*_encoder_args(encoder), "-r", f"{fps:g}", "-pix_fmt", "yuv420p",
+    # 本来の fps（60 など）の一定フレームレートで書き出す。コマ抜けの所だけ前のコマを繰り返す
+    cmd += [*_encoder_args(encoder), "-fps_mode", "cfr", "-r", f"{fps:g}", "-g", f"{round(fps * 2)}",
+            "-pix_fmt", "yuv420p",
             "-movflags", "+faststart", str(out)]
     log(f"  動画を書き出し中（{len(keep)} 区間をつなぎます）...長い配信は時間がかかります")
     total = sum(b - a for a, b in keep)

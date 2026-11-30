@@ -20,7 +20,7 @@ from .report import write_report
 from .signals import audio_levels, extract_frames
 from .timeline import build_timeline, silence_summary
 from .transcribe import transcribe, write_srt
-from .utils import ToolError, fmt_time, read_json, write_json
+from .utils import ToolError, fmt_time, probe, read_json, write_json
 
 
 def log(msg: str) -> None:
@@ -67,6 +67,7 @@ def step_edit(settings, source: str, args, log=log) -> list[str]:
         raise ToolError("plan.json がありません。先に analyze を実行してください。")
     meta, plan = read_json(job / "meta.json"), read_json(job / "plan.json")
     video = find_video(job)
+    vinfo = probe(video)  # 古い版で保存した fps が半端な値のこともあるので、毎回調べ直す
     keep = keep_segments(plan)
     tm = TimeMap(keep)
     out = job / "output"
@@ -90,15 +91,15 @@ def step_edit(settings, source: str, args, log=log) -> list[str]:
             title = re.sub(r'[\\/:*?"<>|]', "", meta.get("title") or job.name)[:40]
             path = build_capcut_draft(
                 settings.capcut_drafts_dir, f"AI編集_{title}", video, keep,
-                width=meta.get("local_width"), height=meta.get("local_height"), fps=meta.get("local_fps"),
+                width=vinfo["width"], height=vinfo["height"], fps=vinfo["fps"],
                 srt=srt if plan.get("subtitles", True) else None, chapters=chapters, log=log)
             done.append(f"CapCut ドラフト: {path}（CapCut を開くと一覧に出ます）")
         except ToolError as e:
             log(f"  CapCut のドラフトは作れませんでした: {e}")
             done.append("CapCut ドラフト: 作成できず（上のメッセージを参照）")
     if not args.no_render:
-        mp4 = render(video, keep, out / "edited.mp4", fps=meta.get("local_fps") or 30,
-                     has_audio=meta.get("local_has_audio", True), loudnorm=plan.get("loudnorm", True),
+        mp4 = render(video, keep, out / "edited.mp4", fps=vinfo["fps"],
+                     has_audio=vinfo["has_audio"], loudnorm=plan.get("loudnorm", True),
                      encoder=settings.video_encoder, log=log)
         done.append(f"編集済み動画: {mp4.resolve()}")
 

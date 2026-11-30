@@ -75,27 +75,47 @@ def run(cmd: list[str], *, capture: bool = True) -> subprocess.CompletedProcess:
     return proc
 
 
+STANDARD_FPS = [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 90, 100, 119.88, 120, 144]
+
+
+def _rate(text: str | None) -> float:
+    try:
+        num, den = (text or "0/0").split("/")
+        return float(num) / float(den) if float(den) else 0.0
+    except (ValueError, ZeroDivisionError):
+        return 0.0
+
+
+def nominal_fps(r_rate: float, avg_rate: float) -> float:
+    """配信録画はコマ抜けで平均 fps が半端（例 51.1）になるので、本来の fps（60 など）を選ぶ"""
+    for cand in (r_rate, avg_rate):
+        if cand:
+            best = min(STANDARD_FPS, key=lambda f: abs(cand - f))
+            if abs(cand - best) / best < 0.01:
+                return best
+    base = avg_rate or r_rate or 30.0
+    return min(STANDARD_FPS, key=lambda f: abs(f - base))
+
+
 def probe(path: Path) -> dict:
-    """ffprobe で長さ・解像度・fps を取得"""
+    """ffprobe で長さ・解像度・fps・開始時刻を取得"""
     require_binary("ffprobe")
     out = run([
         "ffprobe", "-v", "error", "-print_format", "json",
         "-show_format", "-show_streams", str(path),
     ]).stdout
     data = json.loads(out)
-    info = {"duration": float(data["format"].get("duration", 0)), "width": 0, "height": 0,
-            "fps": 30.0, "has_audio": False}
+    fmt = data.get("format", {})
+    info = {"duration": float(fmt.get("duration", 0) or 0), "width": 0, "height": 0,
+            "fps": 30.0, "avg_fps": 30.0, "has_audio": False,
+            "start_time": float(fmt.get("start_time", 0) or 0)}
     for st in data.get("streams", []):
         if st.get("codec_type") == "video" and not info["width"]:
             info["width"] = int(st.get("width", 0))
             info["height"] = int(st.get("height", 0))
-            rate = st.get("avg_frame_rate") or st.get("r_frame_rate") or "30/1"
-            try:
-                num, den = rate.split("/")
-                if float(den):
-                    info["fps"] = round(float(num) / float(den), 3)
-            except (ValueError, ZeroDivisionError):
-                pass
+            r_rate, avg = _rate(st.get("r_frame_rate")), _rate(st.get("avg_frame_rate"))
+            info["fps"] = nominal_fps(r_rate, avg)
+            info["avg_fps"] = round(avg or r_rate or 30.0, 3)
         elif st.get("codec_type") == "audio":
             info["has_audio"] = True
     return info
